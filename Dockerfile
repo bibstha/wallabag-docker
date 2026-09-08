@@ -76,6 +76,10 @@ RUN set -ex \
  && mkdir data/assets \
  && envsubst < /etc/wallabag/parameters.template.yml > app/config/parameters.yml \
  && SYMFONY_ENV=prod composer install --no-dev -o --prefer-dist --no-progress \
+ && SYMFONY_ENV=prod composer update --no-dev -o --prefer-dist --no-progress --with-all-dependencies --ignore-platform-req=php \
+      twig/twig symfony/yaml symfony/cache symfony/http-client symfony/http-foundation \
+      symfony/mailer symfony/mime symfony/monolog-bridge symfony/dom-crawler symfony/security-http \
+      phpseclib/phpseclib guzzlehttp/guzzle spomky-labs/otphp \
  && rm -rf /root/.composer/* /var/www/wallabag/var/cache/* /var/www/wallabag/var/logs/* /var/www/wallabag/var/sessions/* \
  && chown -R nobody:nobody /var/www/wallabag
 
