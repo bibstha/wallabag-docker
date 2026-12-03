@@ -1,0 +1,138 @@
+name: Sync upstream release
+
+# master is upstream wallabag/docker plus ONE patch commit (master's tip).
+# Weekly: when master does not contain the latest wallabag/docker release,
+# branch from upstream master, cherry-pick the patch commit, and open a pull
+# request. The pull request must land by resetting master to the branch, not
+# by a merge commit, so master stays upstream plus one commit.
+#
+# GITHUB_TOKEN cannot push the patch commit because it changes files in
+# .github/workflows. Add a SYNC_TOKEN secret (fine-grained token on this
+# repository with Contents, Workflows and Pull requests: read and write) to
+# get a pull request. Without it, the workflow opens an issue with the
+# commands to run instead. A conflicting cherry-pick also opens an issue.
+#
+# Each run also re-enables the scheduled workflows, so GitHub does not
+# disable them after 60 days without activity.
+
+on:
+  schedule:
+    - cron: "23 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+  issues: write
+  pull-requests: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      REPO: ${{ github.repository }}
+      UPSTREAM: wallabag/docker
+      HAS_SYNC_TOKEN: ${{ secrets.SYNC_TOKEN != '' }}
+    steps:
+      - name: Keep scheduled workflows enabled
+        run: |
+          for wf in build.yml sync-upstream.yml; do
+            gh api -X PUT "repos/$REPO/actions/workflows/$wf/enable"
+          done
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: master
+          fetch-depth: 0
+          token: ${{ secrets.SYNC_TOKEN || secrets.GITHUB_TOKEN }}
+
+      - name: Cherry-pick the patch onto upstream and open a pull request
+        env:
+          SYNC_TOKEN: ${{ secrets.SYNC_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          open_issue() {
+            if [ "$(gh issue list --repo "$REPO" --state open --search "\"$1\" in:title" --json number --jq length)" = 0 ]; then
+              gh issue create --repo "$REPO" --title "$1" --body "$2"
+            fi
+          }
+
+          git remote add upstream "https://github.com/$UPSTREAM.git"
+          git fetch --quiet --tags upstream master
+
+          tag=$(gh api "repos/$UPSTREAM/releases/latest" --jq .tag_name)
+          if git merge-base --is-ancestor "refs/tags/$tag" HEAD; then
+            echo "master already contains $UPSTREAM $tag"
+            exit 0
+          fi
+
+          title="Sync upstream $UPSTREAM $tag"
+          branch="sync/upstream-$tag"
+          if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
+            echo "Branch $branch already exists"
+            exit 0
+          fi
+
+          patch=$(git rev-parse HEAD)
+          if [ "$(git rev-list --count upstream/master..HEAD)" != 1 ] \
+            || ! git merge-base --is-ancestor HEAD~1 upstream/master; then
+            open_issue "$title: master is not upstream plus one commit" \
+              "master must be an upstream wallabag/docker commit plus one patch commit. Squash master into one commit on top of upstream, then run this workflow again."
+            exit 1
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch --quiet -c "$branch" upstream/master
+          if ! git cherry-pick "$patch"; then
+            git cherry-pick --abort
+            open_issue "$title: patch does not apply" \
+              "The patch commit $patch conflicts with $UPSTREAM master ($(git rev-parse upstream/master)). Cherry-pick it by hand, resolve the conflict, and open a pull request."
+            exit 1
+          fi
+
+          upstream_sha=$(git rev-parse upstream/master)
+          tag_sha=$(git rev-parse "refs/tags/$tag^{commit}")
+          body="Upstream released [$tag](https://github.com/$UPSTREAM/releases/tag/$tag). This branch is $UPSTREAM master ($upstream_sha) plus the patch commit, cherry-picked cleanly."
+          if [ "$tag_sha" != "$upstream_sha" ]; then
+            body="$body
+
+          Note: $UPSTREAM master is ahead of $tag. This branch also contains the unreleased commits."
+          fi
+          land="Land this pull request by resetting master to the branch, not with a merge commit, so master stays upstream plus one commit:
+
+          \`\`\`sh
+          git fetch origin
+          git push origin origin/master:refs/heads/archive/pre-$tag
+          git push --force-with-lease=master:$patch origin origin/$branch:master
+          \`\`\`
+
+          Before you land it:
+          - Read the release notes for migrations and breaking changes.
+          - Check that the Composer update list in the Dockerfile still applies."
+
+          if [ "$HAS_SYNC_TOKEN" != true ]; then
+            open_issue "$title" "$body
+
+          The patch applies cleanly. No SYNC_TOKEN secret is set, so this workflow cannot push the branch. Create it locally:
+
+          \`\`\`sh
+          git fetch origin
+          git fetch https://github.com/$UPSTREAM.git master
+          git switch -c $branch FETCH_HEAD
+          git cherry-pick $patch
+          git push origin $branch
+          \`\`\`
+
+          Then open a pull request from $branch.
+
+          $land"
+            exit 0
+          fi
+
+          git push origin "$branch"
+          GH_TOKEN="$SYNC_TOKEN" gh pr create --repo "$REPO" --base master --head "$branch" --title "$title" --body "$body
+
+          $land"

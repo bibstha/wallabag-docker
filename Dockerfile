@@ -16,6 +16,7 @@ COPY --from=builder /go/bin/envsubst /usr/bin/envsubst
 ARG WALLABAG_VERSION=2.6.19
 
 RUN set -ex \
+ && apk upgrade --no-cache \
  && apk add --no-cache \
       curl \
       libwebp \
@@ -76,6 +77,8 @@ RUN set -ex \
  && mkdir data/assets \
  && envsubst < /etc/wallabag/parameters.template.yml > app/config/parameters.yml \
  && SYMFONY_ENV=prod composer install --no-dev -o --prefer-dist --no-progress \
+ && SYMFONY_ENV=prod composer update --no-dev -o --prefer-dist --no-progress --ignore-platform-req=php \
+      twig/twig symfony/cache symfony/http-client symfony/expression-language \
  && rm -rf /root/.composer/* /var/www/wallabag/var/cache/* /var/www/wallabag/var/logs/* /var/www/wallabag/var/sessions/* \
  && chown -R nobody:nobody /var/www/wallabag
 
